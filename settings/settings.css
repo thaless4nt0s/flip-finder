@@ -1,0 +1,15 @@
+:root { color-scheme: light dark; }
+body { width: 340px; margin: 0; padding: 14px; font: 13px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; box-sizing: border-box; }
+h1 { font-size: 15px; margin: 0 0 10px; } .ver { font-weight: 400; opacity: .55; font-size: 12px; }
+section { margin: 12px 0; } label { display: block; font-size: 12px; opacity: .8; margin: 8px 0 3px; }
+input[type=text], input[type=password], input[type=number] { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; font: inherit; }
+.row.check { display: flex; gap: 8px; align-items: center; opacity: 1; font-size: 13px; margin: 8px 0; }
+.btns { display: flex; gap: 6px; margin: 8px 0 4px; }
+button { padding: 6px 10px; border-radius: 6px; border: 0; background: #22c55e; color: #04210f; font: inherit; font-weight: 600; cursor: pointer; }
+button.ghost { background: rgba(127,127,127,.25); color: inherit; } button.danger { color: #ef4444; }
+small { display: block; opacity: .65; font-size: 11px; margin-top: 3px; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; } .grid2 > div:last-child { grid-column: 1 / -1; }
+details { margin-top: 10px; } summary { cursor: pointer; opacity: .8; }
+#msg { min-height: 16px; margin-top: 10px; font-size: 12px; }
+select { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; font: inherit; }
+#fxState, #quota { font-size: 12px; margin-top: 4px; }
