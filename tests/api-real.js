@@ -8,7 +8,7 @@ let n = 0; const real = fetch; globalThis.fetch = (...a) => { n++; return real(.
 const go = async (label, d, rate = 5.6487) => {
   const before = n, nm = FF.naming.build({ group: 'Knives', exterior: 'FN', statTrak: false, souvenir: false, phaseText: null, inspect: null, icon: null, ...d });
   if (!nm.ok) return console.log(label, nm);
-  const m = await lookup({ mhn: nm.mhn, category: nm.category, float: nm.vanilla ? null : d.float ?? null, vanilla: nm.vanilla, paintIndex: nm.paintIndex, needsPhase: nm.needsPhase, icon: d.icon ?? null });
+  const m = await lookup({ mhn: nm.mhn, category: nm.category, float: nm.vanilla ? null : d.float ?? null, vanilla: nm.vanilla, paintIndex: nm.paintIndex, needsPhase: nm.needsPhase, icon: d.icon ?? null, minTargetCents: null, mode: 'force' });
   if (m.status !== 'ok') return console.log(label, m, 'req', n - before);
   const mo = FF.calc.compute(d.price, m.targetCents, rate, FF.DEFAULTS);
   console.log(label, '|', nm.mhn, FF.identity.phaseName(m.paintIndex) || '', '| alvo', m.targetCents / 100, m.basis, '| menor', m.lowestCents / 100, '| lucro', mo.profit, mo.roi + '%', '| liq', m.liq.score, m.liq.perDay + '/dia', '|', FF.calc.verdict(m, mo, FF.DEFAULTS, { seedCritical: nm.seedCritical }).tone, '| req', n - before);

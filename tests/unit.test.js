@@ -3,9 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { FF } from './setup.js';
-import { DEFAULTS, sanitize } from '../background/settings.js';
-import { analyze, resolvePhase } from '../background/market.js';
-import { salesStats, score } from '../background/liquidity.js';
+import { DEFAULTS, migrate, sanitize } from '../background/settings.js';
+import { analyze, resolvePhase, screen } from '../background/market.js';
+import { quantile, salesStats, score } from '../background/liquidity.js';
 import { icons } from '../background/icons.js';
 
 const par = JSON.parse(fs.readFileSync(new URL('./referencia.json', import.meta.url)));
@@ -65,32 +65,74 @@ test('Vanilla, StatTrak e nome em português', () => {
   assert.equal(FF.naming.build(card({ item: 'Faca Nômade' })).ok, false);
 });
 
+const DAY = 86400e3, S = FF.DEFAULTS;
 const L = (n, base = 10000) => Array.from({ length: n }, (_, i) => ({ priceCents: base + i * 100, float: 0.01 + i * 0.001, paintIndex: 419, icon: 'x'.repeat(100) + (i % 2 ? 'A' : 'B').repeat(48) }));
-const sold = (n, p) => Array.from({ length: n }, (_, i) => ({ priceCents: p, float: 0.012, at: Date.now() - i * 86400e3 }));
-const run = (o) => analyze({ float: 0.012, vanilla: false, paintIndex: 419, maxTol: 0.08, sales: async () => sold(10, 9000), ...o });
+const sold = (n, p, every = 1, float = 0.012) => Array.from({ length: n }, (_, i) => ({ priceCents: p, float, at: Date.now() - i * every * DAY }));
+// Faz as duas etapas como o lookup: vendas e depois anúncios.
+async function full({ sales = sold(20, 9000), list = L(50), rawCount, float = 0.012, vanilla = false, onCall = () => {} }) {
+  const st = screen({ sales, float, vanilla, maxTol: 0.08 });
+  const r = await analyze({ float, vanilla, paintIndex: null, maxTol: 0.08, st: st.est === null ? null : st, listings: async () => { onCall(); return { listings: list, rawCount: rawCount ?? list.length }; } });
+  return { ...r, st, estCents: st.est, raw: st.raw, slow: st.slow, oldSales: st.old, lastSaleAt: st.lastAt, askAt: Date.now(), salesAt: Date.now(), at: Date.now() };
+}
+const judge = (m, price, x = {}, rate = 5.65) => { const mo = FF.calc.compute(price, m.targetCents, rate, S); return FF.calc.verdict(m, mo, S, { fxOk: true, cover: FF.calc.coverage(m, price, rate, S), ...x }); };
 
 test('uma consulta basta quando há anúncio com float parecido', async () => {
-  let calls = 0;
-  const r = await run({ listings: async () => { calls++; return { listings: L(50), rawCount: 50 }; } });
+  let calls = 0; const r = await full({ onCall: () => calls++ });
   assert.equal(calls, 1); assert.equal(r.targetCents, 9000); assert.equal(r.basis, 'sales'); assert.equal(r.tolerance, 0.005);
 });
 test('anúncio caro com poucas vendas parecidas não vira lucro falso', async () => {
-  // Caso real de 25/12/2026: Navaja Case Hardened, anúncio parecido caro e vendas gerais bem mais baratas.
-  const r = await run({ float: 0.371, listings: async () => ({ listings: [{ priceCents: 9270, float: 0.37 }, { priceCents: 5790, float: 0.2 }], rawCount: 2 }),
-    sales: async () => Array.from({ length: 10 }, (_, i) => ({ priceCents: 5600 + i, float: 0.2, at: Date.now() - i * 86400e3 })) });
-  assert.equal(r.compSales, 0); assert.equal(r.targetCents, 5604); assert.equal(r.basis, 'sales');
+  const r = await full({ float: 0.371, sales: sold(20, 5600, 1, 0.2), list: [{ priceCents: 9270, float: 0.37 }] });
+  assert.equal(r.targetCents, 5600); assert.equal(r.basis, 'sales');
 });
-test('menos de 3 vendas parecidas: usa o anúncio e marca para conferir', async () => {
-  const r = await run({ listings: async () => ({ listings: L(20), rawCount: 20 }), sales: async () => sold(2, 5000) });
-  assert.equal(r.targetCents, 9999); assert.equal(r.compSales, 2);
-  const v = FF.calc.verdict(r, { profit: 500, roi: 20 }, FF.DEFAULTS, {});
-  assert.equal(v.tone, 'warn');
+test('muitas vendas, mas só 1 recente: usa as 5 últimas, não o anúncio (Talon Fade, caso real)', async () => {
+  const sales = [...sold(1, 70000), ...Array.from({ length: 39 }, (_, i) => ({ priceCents: 65000 + i * 10, float: 0.012, at: Date.now() - (40 + i * 5) * DAY }))];
+  const r = await full({ sales, list: [{ priceCents: 90000, float: 0.012 }] });
+  assert.ok(r.targetCents <= 70000, String(r.targetCents)); assert.ok(r.slow && r.oldSales);
+  assert.equal(judge(r, 1000).tone, 'warn');
 });
-test('sem anúncio na tolerância: só consulta de novo se a lista veio cortada', async () => {
-  let calls = 0;
-  const far = L(10).map((l) => ({ ...l, float: 0.3 }));
-  assert.equal((await run({ listings: async () => { calls++; return { listings: far, rawCount: 10 }; } })).status, 'none');
-  assert.equal(calls, 1);
+test('giro lento: quartil inferior e nunca verde', async () => {
+  const sales = Array.from({ length: 10 }, (_, i) => ({ priceCents: 10000 + i * 100, float: 0.012, at: Date.now() - i * 2 * DAY }));
+  const r = await full({ sales, list: L(20, 30000) });
+  assert.equal(r.targetCents, Math.floor(quantile(sales.map((x) => x.priceCents), 0.25)));
+  const v = judge(r, 300); assert.equal(v.tone, 'warn'); assert.match(v.reasons[0], /giro lento/);
+});
+test('sem anúncio parecido: preço pelas vendas, em âmbar; sem vendas nem anúncio: "none"', async () => {
+  const r = await full({ list: L(10).map((l) => ({ ...l, float: 0.3 })) });
+  assert.equal(r.targetCents, 9000); assert.ok(r.noAsk); assert.equal(judge(r, 300).tone, 'warn');
+  assert.equal((await full({ sales: [], list: [] })).status, 'none');
+});
+test('Float Smart só roda se um anúncio não visto puder baixar o preço', async () => {
+  const far = (base) => L(50, base).map((l) => ({ ...l, float: 0.3 }));
+  let calls = 0; await full({ list: far(10000), onCall: () => calls++ }); assert.equal(calls, 1);       // 50º anúncio acima das vendas
+  calls = 0; await full({ list: far(1000), onCall: () => calls++ }); assert.ok(calls > 1);                // ainda pode haver mais barato
+});
+test('só anúncios, sem vendas: nunca verde', async () => {
+  const r = await full({ sales: sold(2, 9000) });
+  assert.equal(r.basis, 'ask'); const v = judge(r, 200); assert.equal(v.tone, 'warn'); assert.match(v.reasons[0], /sem vendas/);
+});
+test('verde vence com o tempo: anúncios com mais de 1 h ou vendas com mais de 12 h pedem conferência', async () => {
+  const r = await full({ list: L(30, 10100) }), old = (h) => Date.now() - h * 3600e3;
+  assert.equal(judge(r, 400).tone, 'pos');
+  assert.match(judge({ ...r, askAt: old(2) }, 400).reasons[0], /mais de 1 hora/);
+  assert.equal(judge({ ...r, salesAt: old(5) }, 400).tone, 'pos'); assert.match(judge({ ...r, salesAt: old(13) }, 400).reasons[0], /12 horas/);
+});
+test('faixa de float com poucas vendas não puxa o preço para cima da estimativa', async () => {
+  const sales = [...sold(17, 10000, 1, 0.01), ...sold(3, 8000, 1, 0.06)];
+  const r = await full({ sales, float: 0.068, list: [{ priceCents: 12000, float: 0.069 }] });
+  assert.equal(r.estCents, 8000); assert.equal(r.targetCents, 8000);
+});
+test('verde exige 80% das vendas recentes cobrindo o custo, câmbio em dia e nada a conferir', async () => {
+  const mix = (low) => Array.from({ length: 20 }, (_, i) => ({ priceCents: i < low ? 7000 : 10000, float: 0.012, at: Date.now() - i * DAY }));
+  const good = await full({ sales: mix(4), list: L(30, 10100) }), bad = await full({ sales: mix(5), list: L(30, 10100) });
+  assert.equal(judge(good, 450).tone, 'pos'); assert.equal(judge(bad, 450).tone, 'warn');
+  assert.equal(judge(good, 450, { fxOk: false }).tone, 'warn'); assert.equal(judge(good, 450, { seedCritical: true }).tone, 'warn');
+  assert.equal(judge(good, 900).tone, 'neg');
+});
+test('oferta máxima deixa o lucro mínimo e não perde na venda baixa', () => {
+  const raw = Array.from({ length: 20 }, (_, i) => 9000 + i * 100), m = { raw, estCents: 9950, targetCents: 9900, slow: false };
+  const o = FF.calc.maxOffer(m, 5.65, S), at = (c) => FF.calc.compute(o, c, 5.65, S).profit;
+  assert.ok(at(9900) >= S.minProfit); assert.ok(at(raw[3]) >= 0); assert.ok(FF.calc.compute(o + 2, raw[3], 5.65, S).profit < 0);
+  assert.ok(FF.calc.maxOffer({ ...m, slow: true }, 5.65, S) < o); assert.equal(FF.calc.maxOffer({ raw: [1, 2], estCents: null }, 5.65, S), null);
 });
 test('fase pela imagem: aprende e não consulta de novo', async () => {
   let calls = 0; const listings = async () => { calls++; return { listings: L(4), rawCount: 4 }; };
@@ -99,9 +141,30 @@ test('fase pela imagem: aprende e não consulta de novo', async () => {
   assert.equal(await resolvePhase({ icon, icons, listings }), 419); assert.equal(calls, 1);
   assert.equal(await resolvePhase({ icon: 'z'.repeat(150), icons, listings }), null); assert.equal(calls, 3);
 });
-test('veredito: verde, prejuízo e baixa liquidez', () => {
-  const m = { liq: { score: 80, partial: false }, compSales: 5, isolated: false };
-  const v = (mo, mm = m, x = {}) => FF.calc.verdict(mm, mo, FF.DEFAULTS, x).tone;
-  assert.equal(v({ profit: 100, roi: 10 }), 'pos'); assert.equal(v({ profit: -1, roi: -1 }), 'neg'); assert.equal(v({ profit: 5, roi: 1 }), 'neu');
-  assert.equal(v({ profit: 100, roi: 10 }, { ...m, liq: { score: 20 } }), 'warn'); assert.equal(v({ profit: 100, roi: 10 }, m, { seedCritical: true }), 'warn');
+test('padrões antigos são atualizados; escolhas do usuário ficam', () => {
+  const m = (x) => { const s = sanitize(migrate(x)); return [s.cacheMinutes, s.maxRequestsPerHour, s.cfgV]; };
+  assert.deepEqual(m({ cacheMinutes: 60, maxRequestsPerHour: 150 }), [4320, 150, 8]);   // v0.6
+  assert.deepEqual(m({ cacheMinutes: 720, maxRequestsPerHour: 190, cfgV: 7 }), [4320, 150, 8]); // v0.7
+  assert.deepEqual(m({ cacheMinutes: 30, maxRequestsPerHour: 80, cfgV: 7 }), [30, 80, 8]);
+  assert.deepEqual(m({ cacheMinutes: 720, cfgV: 8 }), [720, 150, 8]);
+});
+test('o descarte pelas vendas nunca esconde um lucro (4.000 mercados aleatórios)', async () => {
+  let seed = 7; const rnd = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+  let skipped = 0, profits = 0, offers = 0, slow = 0, old = 0;
+  for (let i = 0; i < 4000; i++) {
+    const base = 5000 + rnd() * 50000, float = rnd() * 0.07, vanilla = rnd() < 0.1, now = Date.now(), span = rnd() < 0.2 ? 300 : 40;
+    const price = () => Math.round(base * (0.6 + rnd() * 0.9));
+    const sales = Array.from({ length: Math.floor(rnd() * 41) }, () => ({ priceCents: price(), float: rnd() < 0.05 ? null : rnd() * 0.07, at: now - rnd() * span * DAY }));
+    const list = Array.from({ length: Math.floor(rnd() * 51) }, () => ({ priceCents: price(), float: rnd() * 0.07 })).sort((a, b) => a.priceCents - b.priceCents);
+    const r = await full({ sales, list, float, vanilla });
+    if (r.estCents !== null && r.status === 'ok') assert.ok(r.targetCents <= r.estCents, `${r.targetCents} > ${r.estCents}`);
+    if (r.st.slow) slow++; if (r.st.old) old++;
+    if (r.status !== 'ok') continue;
+    const o = FF.calc.maxOffer(r, 5.6, S);
+    if (o) { offers++; assert.ok(FF.calc.reaches(FF.calc.compute(o, r.targetCents, 5.6, S), S), `oferta ${o} não deixa o lucro mínimo`); }
+    const cost = base / 100 * 5.6 * (0.6 + rnd() * 0.5), need = FF.calc.minTargetCents(cost, 5.6, S), good = FF.calc.reaches(FF.calc.compute(cost, r.targetCents, 5.6, S), S);
+    if (good) profits++;
+    if (r.estCents !== null && r.estCents < need) { skipped++; assert.ok(!good, 'descartou uma faca com lucro'); }
+  }
+  assert.ok(skipped > 500 && profits > 300 && slow > 300 && old > 100 && offers > 2000, `amostra fraca: ${[skipped, profits, slow, old, offers]}`);
 });

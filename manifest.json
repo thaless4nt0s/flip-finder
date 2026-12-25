@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "CS2 Flip Finder",
-  "version": "0.6.0",
+  "version": "0.8.0",
   "description": "Mostra nos cards da DashSkins o lucro líquido de revender no CSFloat, com a fase certa e a liquidez. Só analisa: não compra nem vende.",
   "permissions": ["storage"],
   "host_permissions": ["https://csfloat.com/*", "https://economia.awesomeapi.com.br/*"],

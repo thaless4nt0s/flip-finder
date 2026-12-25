@@ -4,9 +4,10 @@ import http from 'node:http';
 import fs from 'node:fs';
 import './setup.js';
 import { apiKey } from './chave.js';
-const { lookup, quota } = await import('../background/lookup.js');
+const fake = process.argv.includes('--falso'), usage = fake ? (await import('./csfloat-falso.js')).usage : null;
+const { lookup, peekAll, quota } = await import('../background/lookup.js');
 const { getFx } = await import('../background/fx.js');
-const key = apiKey();
+const key = fake ? 'teste' : apiKey();
 await chrome.storage.local.set({ ffApiKey: key });
 const ORDER = ['constants', 'knives', 'identity', 'calc', 'parser', 'naming', 'ui', 'scheduler', 'main'];
 const ORIGINS = new Set(['http://127.0.0.1:8765', 'http://localhost:8765']);
@@ -23,8 +24,8 @@ http.createServer(async (req, res) => {
   if (req.url === '/msg' && req.method === 'POST') {
     let b = ''; for await (const c of req) b += c;
     const m = JSON.parse(b), t = Date.now();
-    const r = m.type === 'FF_LOOKUP' ? await lookup(m.payload) : m.type === 'FF_FX' ? await getFx() : m.type === 'FF_QUOTA' ? await quota() : null;
-    if (m.type === 'FF_LOOKUP') console.log(m.payload.mhn, m.payload.paintIndex, r.status, r.targetCents ?? r.message ?? '', Date.now() - t + 'ms');
+    const r = m.type === 'FF_LOOKUP' ? await lookup(m.payload) : m.type === 'FF_PEEK' ? await peekAll(m.payloads) : m.type === 'USO' ? usage : m.type === 'FF_FX' ? await getFx() : m.type === 'FF_QUOTA' ? await quota() : null;
+    if (m.type === 'FF_LOOKUP') console.log(`${m.payload.mode.padEnd(6)} ${m.payload.mhn} ${r.status}${r.candidate ? ' candidata' : ''} ${r.targetCents ?? r.message ?? ''} ${Date.now() - t}ms`);
     res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify(r));
   }
   const st = req.url.match(/^\/(settings\/settings\.(html|css|js)|background\/settings\.js)$/);

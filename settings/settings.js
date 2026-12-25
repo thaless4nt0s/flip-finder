@@ -1,19 +1,22 @@
 import { getSettings, saveSettings, sanitize } from '../background/settings.js';
 
 const $ = (id) => document.getElementById(id);
-const CHECKS = ['enabled', 'onlyKnives', 'onlyPositive', 'useSales', 'debug'];
+const CHECKS = ['enabled', 'onlyKnives', 'onlyPositive', 'showSummary', 'useSales', 'debug'];
 const VALUES = ['maxConcurrent', 'cacheMinutes', 'maxTolerance', 'maxRequestsPerHour', 'fxMode', 'fxManual', 'fxSpreadPct', 'saleFeePct', 'withdrawFeePct',
   'conversionFeePct', 'iofPct', 'buyFeePct', 'minProfit', 'minRoiPct', 'minLiquidity', 'customCardSelector'];
 function fill(s) { for (const id of CHECKS) $(id).checked = s[id]; for (const id of VALUES) $(id).value = s[id]; }
 const clock = (ts) => new Date(ts).toLocaleTimeString('pt-BR');
 function showQuota(q) {
-  if (!q) { $('quota').textContent = '—'; return; }
-  const parts = [];
-  parts.push(q.limit ? `restam ${q.remaining ?? '?'} de ${q.limit}` : 'o CSFloat não informou o limite');
-  if (q.resetAt) parts.push('renova às ' + clock(q.resetAt));
-  parts.push(`${q.usedLastHour} requisição(ões) na última hora`);
-  if (q.pausedUntil) parts.push('PAUSADO até ' + clock(q.pausedUntil));
-  $('quota').textContent = parts.join(' · ');
+  if (!q || !q.listings) { $('quota').textContent = '—'; return; }
+  const line = (name, l, unit) => {
+    const p = [l.limit && l.remaining !== null ? `restam ${l.remaining} de ${l.limit}` : 'cota ainda não informada'];
+    if (l.resetAt) p.push('renova às ' + new Date(l.resetAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' }));
+    p.push(`última hora: ${l.auto} automáticas, ${l.manual} por clique`);
+    if (l.pausedUntil) p.push('PAUSADO até ' + clock(l.pausedUntil));
+    return `${name} (${unit}): ${p.join(' · ')}`;
+  };
+  $('quota').textContent = line('Anúncios', q.listings, '200 por hora') + '\n' + line('Vendas', q.sales, '500 por dia');
+  $('quota').style.whiteSpace = 'pre-line';
 }
 async function showFx() {
   try {

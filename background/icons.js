@@ -1,4 +1,4 @@
-// Dicionário imagem -> paint_index, aprendido com os anúncios do CSFloat (dado público, não expira).
+// Dicionário imagem -> paint_index, aprendido com as vendas e os anúncios do CSFloat (dado público, não expira).
 const KEY = 'ffIcons';
 let mem = null;
 async function load() {

@@ -293,7 +293,8 @@
     const id = FF.identity.fromElement(el);
     const data = { mhn, name: mhn, group: '', item: '', exterior: null, price, float: flText ? Number(flText) : NaN, statTrak: /StatTrak/.test(mhn),
       souvenir: /^Souvenir /.test(mhn), priceCheck, currency: /^R\$/i.test(L[iPrice]) ? 'BRL' : 'USD', phaseText: phase, inspect: id.inspect, icon: id.icon,
-      lockDays: lock ? (/h/i.test(lock[2]) ? 1 : Number(lock[1])) : 0 };
+      lockDays: lock ? (/h/i.test(lock[2]) ? 1 : Number(lock[1])) : 0,
+      canOffer: !!el.querySelector('button[id$="-make-offer"],button[aria-label="Fazer proposta"]') };
     if (id.inspect && id.inspect.float !== null) data.float = id.inspect.float;
     return { el, anchor: node(iPrice), result: { ok: true, data } };
   }

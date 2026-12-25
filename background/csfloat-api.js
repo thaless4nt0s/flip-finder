@@ -8,6 +8,7 @@
 //   Preços vêm em centavos.
 const BASE = 'https://csfloat.com/api/v1';
 const TIMEOUT_MS = 15000;
+const CACHED = ['HIT', 'STALE', 'UPDATING', 'REVALIDATED']; // valores de cf-cache-status
 
 export class ApiError extends Error {
   constructor(kind, message, extra = {}) {
@@ -19,12 +20,14 @@ export class ApiError extends Error {
 
 // O CSFloat envia x-ratelimit-limit / -remaining / -reset (relato de projetos que usam a API; a doc oficial
 // não detalha). A leitura é defensiva: "reset" pode vir em epoch (s ou ms) ou em segundos restantes.
-function readRate(res) {
+function readRate(res, maxAheadMs) {
   const num = (h) => { const v = res.headers.get(h); const n = v == null || v === '' ? NaN : Number(v); return Number.isFinite(n) ? n : null; };
   const limit = num('x-ratelimit-limit'), remaining = num('x-ratelimit-remaining'), reset = num('x-ratelimit-reset');
+  // O horário vem do relógio do servidor: desconta a diferença para o do PC e dá 1 s de folga pelo arredondamento.
+  const srv = Date.parse(res.headers.get('date')), skew = Number.isFinite(srv) ? srv - Date.now() : 0;
   let resetAt = null;
-  if (reset !== null) resetAt = reset > 1e12 ? reset : reset > 1e9 ? reset * 1000 : Date.now() + reset * 1000;
-  if (resetAt !== null && (resetAt < Date.now() - 5000 || resetAt > Date.now() + 2 * 3600e3)) resetAt = null;
+  if (reset !== null) resetAt = reset > 1e12 ? reset - skew : reset > 1e9 ? reset * 1000 - skew + 1000 : Date.now() + reset * 1000;
+  if (resetAt !== null && (resetAt < Date.now() - 5000 || resetAt > Date.now() + maxAheadMs)) resetAt = null;
   return limit === null && remaining === null && resetAt === null ? null : { limit, remaining, resetAt };
 }
 
@@ -36,7 +39,7 @@ function parseRetryAfter(h) {
   return Number.isFinite(d) ? Math.max(0, d - Date.now()) : undefined;
 }
 
-async function getJson(url, apiKey) {
+async function getJson(url, apiKey, maxAheadMs = 2 * 3600e3) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
   try {
@@ -44,7 +47,8 @@ async function getJson(url, apiKey) {
     try {
       res = await fetch(url, { headers: { Authorization: apiKey, Accept: 'application/json' }, credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
     } catch { throw new ApiError('network', 'Falha de rede ao consultar o CSFloat'); }
-    const rate = readRate(res);
+    // Cópia do cache público do CSFloat: não gastou a nossa cota, e a cota nos cabeçalhos é de outra pessoa.
+    const cache = res.headers.get('cf-cache-status'), rate = CACHED.includes(cache) ? null : readRate(res, maxAheadMs);
     if (res.status === 429) throw new ApiError('rate_limit', 'HTTP 429', { retryAfterMs: parseRetryAfter(res.headers.get('retry-after')), rate });
     if (res.status === 401 || res.status === 403) throw new ApiError('auth', `HTTP ${res.status}`, { status: res.status, rate });
     if (!res.ok) throw new ApiError('http', `HTTP ${res.status}`, { status: res.status, rate });
@@ -52,7 +56,8 @@ async function getJson(url, apiKey) {
     try { body = await res.json(); } catch { throw new ApiError('parse', 'Resposta inválida do CSFloat'); }
     const arr = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : null;
     if (!arr) throw new ApiError('parse', 'Formato de resposta inesperado');
-    return { arr, rate };
+    const age = Number(res.headers.get('age'));
+    return { arr, rate, cache, ageMs: age > 0 ? age * 1000 : 0 };
   } finally { clearTimeout(timer); }
 }
 
@@ -88,18 +93,19 @@ export async function fetchListings({ apiKey, marketHashName, category, paintInd
 }
 
 /**
- * Últimas vendas (até 40): { sales: [{priceCents, float, at}] }. Endpoint usado pelo próprio site do CSFloat, NÃO
- * documentado. A cota nos cabeçalhos é por item, não por conta; por isso não é repassada ao limitador.
+ * Últimas vendas (até 40): { sales: [{priceCents, float, at, paintIndex, icon}], ageMs, rate }. Endpoint usado pelo próprio
+ * site do CSFloat, NÃO documentado. Cota de 500 por dia por conta, mas a maioria das respostas vem do cache público do
+ * CSFloat e não desconta (medido em 25/12/2026: 32 de 40). ageMs = idade dessa cópia.
  */
 export async function fetchSales({ apiKey, marketHashName, paintIndex = null }) {
   const url = new URL(`${BASE}/history/${encodeURIComponent(marketHashName)}/sales`);
   if (paintIndex !== null) url.searchParams.set('paint_index', String(paintIndex));
-  const { arr } = await getJson(url, apiKey);
+  const { arr, rate, cache, ageMs } = await getJson(url, apiKey, 26 * 3600e3);
   const sales = [];
   for (const s of arr) {
-    const priceCents = Number(s?.price), at = Date.parse(s?.sold_at), pi = num(s?.item?.paint_index);
+    const priceCents = Number(s?.price), at = Date.parse(s?.sold_at), it = s?.item || {}, pi = num(it.paint_index);
     if (!(priceCents > 0) || !Number.isFinite(at) || (paintIndex !== null && pi !== null && pi !== paintIndex)) continue;
-    sales.push({ priceCents, float: num(s.item?.float_value), at });
+    sales.push({ priceCents, float: num(it.float_value), at, paintIndex: pi, icon: typeof it.icon_url === 'string' ? it.icon_url : null });
   }
-  return { sales };
+  return { sales, ageMs, rate: cache ? rate : null }; // sem o cabeçalho não dá para saber de quem é a cota informada
 }

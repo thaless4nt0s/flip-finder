@@ -4,11 +4,12 @@
 export const DEFAULTS = {
   enabled: true,
   onlyKnives: true,      // ignora cards que não são faca (economiza cota)
-  maxConcurrent: 2,      // consultas HTTP simultâneas ao CSFloat (1..3)
-  cacheMinutes: 60,      // validade do cache (a cota da API é o gargalo; o mercado muda devagar)
-  maxRequestsPerHour: 150, // trava local de segurança: máx. de requisições HTTP ao CSFloat por hora
+  maxConcurrent: 2,      // consultas de anúncios ao mesmo tempo (1..3)
+  cacheMinutes: 4320,    // prazo máximo para reaproveitar dados de facas longe de dar lucro (perto do lucro: 1 h)
+  maxRequestsPerHour: 150, // teto do uso AUTOMÁTICO de anúncios por hora; o CSFloat permite 200, o resto fica para os cliques
   maxTolerance: 0.08,    // limite máximo de ± float (0.005..0.080)
-  onlyPositive: false,   // mostrar só ROI positivo
+  onlyPositive: false,   // mostrar só cards com lucro
+  showSummary: true,     // resumo da página no canto da tela
   debug: false,
   fxMode: 'auto',        // câmbio USD→BRL para a DashSkins .com.br: 'auto' (AwesomeAPI) ou 'manual'
   fxManual: 5.65,        // cotação manual (R$ por US$); também é o plano B se o automático falhar
@@ -23,7 +24,8 @@ export const DEFAULTS = {
   minRoiPct: 2,
   minLiquidity: 40,      // nota de liquidez mínima (0–100)
   customCardSelector: '',// avançado: seletor CSS dos cards, se o automático falhar
-  keyUpdatedAt: 0        // carimbo (não sensível) para avisar os content scripts
+  keyUpdatedAt: 0,       // carimbo (não sensível) para avisar os content scripts
+  cfgV: 8                // versão do formato, para atualizar padrões antigos
 };
 
 const clamp = (n, lo, hi, fallback) => {
@@ -37,10 +39,11 @@ export function sanitize(s = {}) {
   o.onlyKnives = !!o.onlyKnives;
   o.useSales = !!o.useSales;
   o.onlyPositive = !!o.onlyPositive;
+  o.showSummary = !!o.showSummary;
   o.debug = !!o.debug;
   o.maxConcurrent = Math.round(clamp(o.maxConcurrent, 1, 3, DEFAULTS.maxConcurrent));
-  o.cacheMinutes = clamp(o.cacheMinutes, 1, 1440, DEFAULTS.cacheMinutes);
-  o.maxRequestsPerHour = Math.round(clamp(o.maxRequestsPerHour, 20, 2000, DEFAULTS.maxRequestsPerHour));
+  o.cacheMinutes = clamp(o.cacheMinutes, 1, 4320, DEFAULTS.cacheMinutes);
+  o.maxRequestsPerHour = Math.round(clamp(o.maxRequestsPerHour, 20, 190, DEFAULTS.maxRequestsPerHour));
   o.maxTolerance = Math.round(clamp(o.maxTolerance, 0.005, 0.08, DEFAULTS.maxTolerance) * 1000) / 1000;
   o.fxMode = o.fxMode === 'manual' ? 'manual' : 'auto';
   o.fxManual = clamp(o.fxManual, 1, 30, DEFAULTS.fxManual);
@@ -51,9 +54,18 @@ export function sanitize(s = {}) {
   return o;
 }
 
+// Quem salvou as configurações com os padrões antigos passa para os novos; valores escolhidos à mão ficam.
+export function migrate(s) {
+  if (!s || s.cfgV >= 8) return s;
+  const o = { ...s, cfgV: 8 };
+  if ([60, 720].includes(o.cacheMinutes)) delete o.cacheMinutes;
+  if (o.maxRequestsPerHour === 190) delete o.maxRequestsPerHour;
+  return o;
+}
+
 export async function getSettings() {
   const { ffSettings } = await chrome.storage.sync.get('ffSettings');
-  return sanitize(ffSettings);
+  return sanitize(migrate(ffSettings));
 }
 
 export async function saveSettings(patch) {

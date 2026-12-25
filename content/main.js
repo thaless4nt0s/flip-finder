@@ -5,7 +5,7 @@
   if (FF.started) return;
   FF.started = true;
 
-  let mo = null, debounce = null, active = false;
+  let mo = null, debounce = null, firstMut = 0, active = false;
 
   async function loadSettings() {
     try {
@@ -34,13 +34,14 @@
     const reasons = (FF.parser && FF.parser.lastReasons) || {};
     // "português" é o motivo mais útil de mostrar; senão o mais frequente.
     const top = Object.entries(reasons).sort((a, b) => (/portugu/.test(b[0]) - /portugu/.test(a[0])) || (b[1] - a[1]))[0];
-    if (count === 0 && top) {
+    if (count === 0 && top && document.querySelector('a[href*="/item/"], [class*="itemCard_"]')) {
       FF.log('nenhum card lido; motivos:', reasons);
       FF.ui.notice('Não consegui ler os cards desta página (motivo mais comum: ' + top[0] + '). Troque o idioma do site para English; se persistir, ative o modo debug e envie o HTML de um card.');
     } else FF.ui.notice(null);
   }
 
   function scan() {
+    firstMut = 0;
     if (!active) return;
     const found = collectCards();
     reportReadFailure(found.length);
@@ -52,9 +53,16 @@
       FF.scheduler.upsert(el, { sig: FF.parser.signature(d), data: d, naming: FF.naming.build(d), anchor });
     }
     FF.scheduler.sweep();
+    FF.scheduler.peek();
   }
 
-  function schedule() { clearTimeout(debounce); debounce = setTimeout(scan, 350); }
+  // Junta mudanças próximas, mas nunca espera mais de 0,5 s: um site que se mexe sem parar não atrasa os cards novos.
+  function schedule() {
+    const now = Date.now();
+    firstMut ||= now;
+    clearTimeout(debounce);
+    debounce = setTimeout(scan, Math.max(0, Math.min(120, firstMut + 500 - now)));
+  }
 
   function start() {
     if (active) return;

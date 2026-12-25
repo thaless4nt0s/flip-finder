@@ -1,54 +1,58 @@
-// Cache em memória espelhado em chrome.storage.local: sobrevive ao service worker dormir E ao fechar o
-// Chrome (útil com validade de 1 h, já que o mercado muda devagar e a cota da API é limitada).
-// Guarda só dados públicos de anúncios (nunca a API Key). O TTL é informado na leitura, então mudar a
-// configuração vale imediatamente.
-const STORE_KEY = 'ffCache';
-const MAX_ENTRIES = 1500;
-const MAX_AGE_MS = 24 * 3600_000;   // nada é guardado por mais de 24 h
-const MAX_BYTES = 6_000_000;        // storage.local tem ~10 MB
-const mem = new Map();
-let loading = null;
+// Respostas do CSFloat guardadas em chrome.storage.local, uma chave por faca: sobrevivem ao service worker dormir e ao
+// fechar o navegador, e salvar uma faca não regrava as outras. Só dados públicos (nunca a API Key).
+// t = de quando são os dados (o CSFloat pode responder com uma cópia guardada por ele); f = quando foram buscados.
+// Quem lê decide se a idade serve: prejuízo folgado aceita dado antigo, lucro não.
+const KEY_RE = /^[sl]8\|/;
+const MAX_AGE_MS = 72 * 3600e3;
+const MAX_ENTRIES = 3000;        // ~2 KB cada; storage.local tem 10 MB
+const CLEAN_EVERY_MS = 6 * 3600e3;
+const mem = new Map(), dirty = new Set();
 let timer = null;
 
-function load() {
-  return (loading ??= (async () => {
-    try {
-      const o = await chrome.storage.local.get(STORE_KEY);
-      for (const [k, v] of Object.entries(o[STORE_KEY] || {})) if (!mem.has(k)) mem.set(k, v);
-    } catch { /* sem storage: segue só em memória */ }
-  })());
+// Traz várias chaves de uma vez (uma página inteira de cards).
+export async function cachePreload(keys) {
+  const missing = [...new Set(keys)].filter((k) => !mem.has(k));
+  if (!missing.length) return;
+  try {
+    const o = await chrome.storage.local.get(missing);
+    for (const k of missing) if (!mem.has(k)) mem.set(k, o[k] ?? null);
+  } catch { /* sem storage: segue só em memória */ }
 }
 
-export async function cacheGet(key, ttlMs) {
-  await load();
+export async function cacheGet(key) {
+  if (!mem.has(key)) await cachePreload([key]);
   const e = mem.get(key);
-  if (!e) return undefined;
-  if (Date.now() - e.t > ttlMs) { mem.delete(key); return undefined; }
-  return e.v;
+  return e && Date.now() - e.t <= MAX_AGE_MS && e.f <= Date.now() + 60e3 ? e : undefined;
 }
 
-export async function cacheSet(key, value) {
-  await load();
-  mem.set(key, { t: Date.now(), v: value });
-  schedulePersist();
+export function cacheSet(key, v, t = Date.now()) {
+  mem.set(key, { t, f: Date.now(), v });
+  dirty.add(key);
+  timer ??= setTimeout(flush, 250);
 }
 
-function prune() {
-  const now = Date.now();
-  for (const [k, e] of mem) if (now - e.t > MAX_AGE_MS) mem.delete(k);
-  const dropOldest = (n) => { for (const [k] of [...mem.entries()].sort((a, b) => a[1].t - b[1].t).slice(0, n)) mem.delete(k); };
-  if (mem.size > MAX_ENTRIES) dropOldest(mem.size - MAX_ENTRIES);
-  let json = JSON.stringify(Object.fromEntries(mem));
-  while (json.length > MAX_BYTES && mem.size > 10) { dropOldest(Math.ceil(mem.size * 0.2)); json = JSON.stringify(Object.fromEntries(mem)); }
+async function flush() {
+  timer = null;
+  const o = {};
+  for (const k of dirty) o[k] = mem.get(k);
+  dirty.clear();
+  try { await chrome.storage.local.set(o); } catch { await clean(MAX_ENTRIES / 2).catch(() => {}); } // sem espaço: libera os antigos
+  try {
+    const { ffClean } = await chrome.storage.local.get('ffClean');
+    if (!(Date.now() - ffClean < CLEAN_EVERY_MS)) await clean(MAX_ENTRIES);
+  } catch { /* tenta na próxima gravação */ }
 }
 
-function schedulePersist() {
-  if (timer) return;
-  timer = setTimeout(async () => {
-    timer = null;
-    prune();
-    try { await chrome.storage.local.set({ [STORE_KEY]: Object.fromEntries(mem) }); } catch { /* ignore */ }
-  }, 1500);
+export async function clean(max) {
+  await chrome.storage.local.set({ ffClean: Date.now() });
+  const all = await chrome.storage.local.get(null), now = Date.now();
+  const at = (e) => (e.f > now + 60e3 ? 0 : e.f); // data no futuro: gravada com o relógio adiantado
+  const entries = Object.entries(all).filter(([k]) => KEY_RE.test(k)).sort((a, b) => at(b[1]) - at(a[1]));
+  const drop = entries.filter(([, e], i) => i >= max || now - e.t > MAX_AGE_MS || e.f > now + 60e3).map(([k]) => k).filter((k) => !((mem.get(k)?.f ?? 0) > all[k].f));
+  if ('ffCache' in all) drop.push('ffCache'); // formato até a v0.7
+  if (drop.length) await chrome.storage.local.remove(drop);
+  for (const k of drop) mem.delete(k);
 }
 
-export function _clearForTests() { mem.clear(); loading = null; }
+export function _resetForTests() { mem.clear(); dirty.clear(); clearTimeout(timer); timer = null; }
+export const _flushForTests = flush;
