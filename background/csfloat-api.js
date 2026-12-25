@@ -6,7 +6,7 @@
 //                  min_float, max_float (EXCLUSIVOS: "maior que"/"menor que"), limit (máx 50), type=buy_now,
 //                  sort_by = lowest_price | lowest_float | highest_float (todos documentados)
 //   Preços vêm em centavos.
-const ENDPOINT = 'https://csfloat.com/api/v1/listings';
+const BASE = 'https://csfloat.com/api/v1';
 const TIMEOUT_MS = 15000;
 
 export class ApiError extends Error {
@@ -36,63 +36,70 @@ function parseRetryAfter(h) {
   return Number.isFinite(d) ? Math.max(0, d - Date.now()) : undefined;
 }
 
-/**
- * Retorna { listings: [{id, priceCents, float, name}] ordenados por preço, rawCount }.
- * Aceita tanto resposta em array quanto {data: [...]}.
- * Descarta anúncios cujo market_hash_name difere do solicitado (variantes incompatíveis).
- */
-export async function fetchListings({ apiKey, marketHashName, category, minFloat, maxFloat, limit, sort = 'lowest_price' }) {
-  // Os limites de float da API são exclusivos; alarga 1e-6 para incluir anúncios exatamente na borda
-  // (o filtro exato e inclusivo é refeito localmente).
-  const W = 1e-6;
-  minFloat = Math.max(0, Number((minFloat - W).toFixed(6)));
-  maxFloat = Math.min(1, Number((maxFloat + W).toFixed(6)));
-  const url = new URL(ENDPOINT);
-  url.searchParams.set('market_hash_name', marketHashName);
-  url.searchParams.set('category', String(category));
-  url.searchParams.set('min_float', String(minFloat));
-  url.searchParams.set('max_float', String(maxFloat));
-  url.searchParams.set('sort_by', sort);
-  url.searchParams.set('type', 'buy_now');
-  url.searchParams.set('limit', String(limit));
-
+async function getJson(url, apiKey) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), TIMEOUT_MS);
-  let res;
   try {
-    res = await fetch(url, {
-      headers: { Authorization: apiKey, Accept: 'application/json' },
-      credentials: 'omit',
-      cache: 'no-store',
-      signal: ctrl.signal
-    });
-  } catch {
-    throw new ApiError('network', 'Falha de rede ao consultar o CSFloat');
-  } finally {
-    clearTimeout(timer);
-  }
+    let res;
+    try {
+      res = await fetch(url, { headers: { Authorization: apiKey, Accept: 'application/json' }, credentials: 'omit', cache: 'no-store', signal: ctrl.signal });
+    } catch { throw new ApiError('network', 'Falha de rede ao consultar o CSFloat'); }
+    const rate = readRate(res);
+    if (res.status === 429) throw new ApiError('rate_limit', 'HTTP 429', { retryAfterMs: parseRetryAfter(res.headers.get('retry-after')), rate });
+    if (res.status === 401 || res.status === 403) throw new ApiError('auth', `HTTP ${res.status}`, { status: res.status, rate });
+    if (!res.ok) throw new ApiError('http', `HTTP ${res.status}`, { status: res.status, rate });
+    let body;
+    try { body = await res.json(); } catch { throw new ApiError('parse', 'Resposta inválida do CSFloat'); }
+    const arr = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : null;
+    if (!arr) throw new ApiError('parse', 'Formato de resposta inesperado');
+    return { arr, rate };
+  } finally { clearTimeout(timer); }
+}
 
-  const rate = readRate(res);
-  if (res.status === 429) {
-    throw new ApiError('rate_limit', 'HTTP 429', { retryAfterMs: parseRetryAfter(res.headers.get('retry-after')), rate });
-  }
-  if (res.status === 401 || res.status === 403) throw new ApiError('auth', `HTTP ${res.status}`, { status: res.status, rate });
-  if (!res.ok) throw new ApiError('http', `HTTP ${res.status}`, { status: res.status, rate });
+const num = (v) => (typeof v === 'number' && Number.isFinite(v) ? v : null);
 
-  let body;
-  try { body = await res.json(); } catch { throw new ApiError('parse', 'Resposta inválida do CSFloat'); }
-  const arr = Array.isArray(body) ? body : Array.isArray(body?.data) ? body.data : null;
-  if (!arr) throw new ApiError('parse', 'Formato de resposta inesperado');
-
+/**
+ * Anúncios à venda: { listings: [{id, priceCents, float, paintIndex, icon}] por preço, rawCount, rate }.
+ * paintIndex aceita um número (uma fase) ou texto "415,416" (várias). Descarta nomes diferentes do pedido.
+ */
+export async function fetchListings({ apiKey, marketHashName, category, paintIndex = null, minFloat = null, maxFloat = null, limit, sort = 'lowest_price' }) {
+  const url = new URL(BASE + '/listings');
+  const set = (k, v) => { if (v !== null && v !== undefined) url.searchParams.set(k, String(v)); };
+  set('market_hash_name', marketHashName);
+  set('category', category);
+  set('paint_index', paintIndex);
+  // Os limites de float da API são exclusivos; alarga 1e-6 (o filtro exato é refeito localmente).
+  if (minFloat !== null) set('min_float', Math.max(0, Number((minFloat - 1e-6).toFixed(6))));
+  if (maxFloat !== null) set('max_float', Math.min(1, Number((maxFloat + 1e-6).toFixed(6))));
+  set('sort_by', sort);
+  set('type', 'buy_now');
+  set('limit', limit);
+  const { arr, rate } = await getJson(url, apiKey);
   const listings = [];
   for (const l of arr) {
-    const priceCents = Number(l?.price);
-    const fl = Number(l?.item?.float_value);
-    const name = l?.item?.market_hash_name;
-    if (!Number.isFinite(priceCents) || priceCents <= 0 || !Number.isFinite(fl)) continue;
-    if (typeof name === 'string' && name !== marketHashName) continue;
-    listings.push({ id: String(l.id ?? ''), priceCents, float: fl, name });
+    const priceCents = Number(l?.price), it = l?.item || {};
+    if (!Number.isFinite(priceCents) || priceCents <= 0 || num(it.float_value) === null) continue;
+    if (typeof it.market_hash_name === 'string' && it.market_hash_name !== marketHashName) continue;
+    if (typeof paintIndex === 'number' && num(it.paint_index) !== null && it.paint_index !== paintIndex) continue;
+    listings.push({ id: String(l.id ?? ''), priceCents, float: it.float_value, paintIndex: num(it.paint_index), icon: typeof it.icon_url === 'string' ? it.icon_url : null });
   }
   listings.sort((a, b) => a.priceCents - b.priceCents);
   return { listings, rawCount: arr.length, rate };
+}
+
+/**
+ * Últimas vendas (até 40): { sales: [{priceCents, float, at}] }. Endpoint usado pelo próprio site do CSFloat, NÃO
+ * documentado. A cota nos cabeçalhos é por item, não por conta; por isso não é repassada ao limitador.
+ */
+export async function fetchSales({ apiKey, marketHashName, paintIndex = null }) {
+  const url = new URL(`${BASE}/history/${encodeURIComponent(marketHashName)}/sales`);
+  if (paintIndex !== null) url.searchParams.set('paint_index', String(paintIndex));
+  const { arr } = await getJson(url, apiKey);
+  const sales = [];
+  for (const s of arr) {
+    const priceCents = Number(s?.price), at = Date.parse(s?.sold_at), pi = num(s?.item?.paint_index);
+    if (!(priceCents > 0) || !Number.isFinite(at) || (paintIndex !== null && pi !== null && pi !== paintIndex)) continue;
+    sales.push({ priceCents, float: num(s.item?.float_value), at });
+  }
+  return { sales };
 }

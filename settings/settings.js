@@ -1,6 +1,10 @@
 import { getSettings, saveSettings, sanitize } from '../background/settings.js';
 
 const $ = (id) => document.getElementById(id);
+const CHECKS = ['enabled', 'onlyKnives', 'onlyPositive', 'useSales', 'debug'];
+const VALUES = ['maxConcurrent', 'cacheMinutes', 'maxTolerance', 'maxRequestsPerHour', 'fxMode', 'fxManual', 'fxSpreadPct', 'saleFeePct', 'withdrawFeePct',
+  'conversionFeePct', 'iofPct', 'buyFeePct', 'minProfit', 'minRoiPct', 'minLiquidity', 'customCardSelector'];
+function fill(s) { for (const id of CHECKS) $(id).checked = s[id]; for (const id of VALUES) $(id).value = s[id]; }
 const clock = (ts) => new Date(ts).toLocaleTimeString('pt-BR');
 function showQuota(q) {
   if (!q) { $('quota').textContent = '—'; return; }
@@ -14,7 +18,7 @@ function showQuota(q) {
 async function showFx() {
   try {
     const f = await chrome.runtime.sendMessage({ type: 'FF_FX' });
-    $('fxState').textContent = f ? `Câmbio em uso: R$ ${f.rate.toFixed(4).replace('.', ',')} por US$ · ${f.source}` + (f.markupPct ? ` · ágio ${f.markupPct}%` : '') : 'Câmbio indisponível.';
+    $('fxState').textContent = f ? `Câmbio em uso: R$ ${f.rate.toFixed(4).replace('.', ',')} por US$ · ${f.source}` : 'Câmbio indisponível.';
   } catch { $('fxState').textContent = '—'; }
 }
 const msg = (t, bad) => { $('msg').textContent = t; $('msg').style.color = bad ? '#ef4444' : ''; };
@@ -28,32 +32,22 @@ async function refreshKeyState() {
 
 async function init() {
   const s = await getSettings();
-  $('enabled').checked = s.enabled;
-  $('onlyPositive').checked = s.onlyPositive;
-  $('debug').checked = s.debug;
-  $('maxConcurrent').value = s.maxConcurrent;
-  $('cacheMinutes').value = s.cacheMinutes;
-  $('maxTolerance').value = s.maxTolerance;
-  $('maxRequestsPerHour').value = s.maxRequestsPerHour;
-  $('fxMode').value = s.fxMode; $('fxManual').value = s.fxManual; $('fxMarkupPct').value = s.fxMarkupPct;
-  $('customCardSelector').value = s.customCardSelector;
+  fill(s);
   await refreshKeyState();
   showFx();
   try { showQuota(await chrome.runtime.sendMessage({ type: 'FF_QUOTA' })); } catch { /* ignore */ }
 
   const save = async () => {
-    const next = sanitize({
-      enabled: $('enabled').checked, onlyPositive: $('onlyPositive').checked, debug: $('debug').checked,
-      maxConcurrent: $('maxConcurrent').value, cacheMinutes: $('cacheMinutes').value,
-      maxTolerance: $('maxTolerance').value, maxRequestsPerHour: $('maxRequestsPerHour').value,
-      fxMode: $('fxMode').value, fxManual: $('fxManual').value, fxMarkupPct: $('fxMarkupPct').value, customCardSelector: $('customCardSelector').value.trim()
-    });
+    const patch = {};
+    for (const id of CHECKS) patch[id] = $(id).checked;
+    for (const id of VALUES) if ($(id).value.trim() !== '' || id === 'customCardSelector') patch[id] = $(id).value.trim();
+    const next = sanitize({ ...(await getSettings()), ...patch });
     await saveSettings(next);
-    $('maxConcurrent').value = next.maxConcurrent; $('cacheMinutes').value = next.cacheMinutes; $('maxTolerance').value = next.maxTolerance; $('maxRequestsPerHour').value = next.maxRequestsPerHour;
-    $('fxManual').value = next.fxManual; $('fxMarkupPct').value = next.fxMarkupPct; showFx();
+    fill(next);
+    showFx();
     msg('Configurações salvas.');
   };
-  for (const id of ['enabled', 'onlyPositive', 'debug', 'maxConcurrent', 'cacheMinutes', 'maxTolerance', 'maxRequestsPerHour', 'fxMode', 'fxManual', 'fxMarkupPct', 'customCardSelector']) {
+  for (const id of [...CHECKS, ...VALUES]) {
     $(id).addEventListener('change', save);
   }
 
@@ -78,6 +72,15 @@ async function init() {
       msg(r?.message || 'Sem resposta.', !r?.ok);
       showQuota(r?.quota);
     } catch { msg('Falha ao falar com a extensão.', true); }
+  });
+
+  $('diag').addEventListener('click', async () => {
+    try {
+      const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+      const text = await chrome.tabs.sendMessage(tab.id, { type: 'FF_DIAG' });
+      await navigator.clipboard.writeText(text);
+      msg('Diagnóstico copiado. Confira e cole onde precisar.');
+    } catch { msg('Abra a DashSkins nesta aba, recarregue a página e tente de novo.', true); }
   });
 }
 init();

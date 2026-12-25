@@ -8,7 +8,7 @@ input[type=text], input[type=password], input[type=number] { width: 100%; box-si
 button { padding: 6px 10px; border-radius: 6px; border: 0; background: #22c55e; color: #04210f; font: inherit; font-weight: 600; cursor: pointer; }
 button.ghost { background: rgba(127,127,127,.25); color: inherit; } button.danger { color: #ef4444; }
 small { display: block; opacity: .65; font-size: 11px; margin-top: 3px; }
-.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; } .grid2 > div:last-child { grid-column: 1 / -1; }
+.grid2 { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; } .grid2 > div:last-child { grid-column: 1 / -1; } .grid2.even > div:last-child { grid-column: auto; }
 details { margin-top: 10px; } summary { cursor: pointer; opacity: .8; }
 #msg { min-height: 16px; margin-top: 10px; font-size: 12px; }
 select { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 6px; border: 1px solid rgba(127,127,127,.5); background: transparent; color: inherit; font: inherit; }

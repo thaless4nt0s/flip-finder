@@ -1,8 +1,8 @@
 {
   "manifest_version": 3,
   "name": "CS2 Flip Finder",
-  "version": "0.5.0",
-  "description": "Compara skins da DashSkins (.gg e .com.br) com o CSFloat (Float Smart) direto nos cards. ROI bruto, câmbio BRL→USD, fila, cache e proteção de API.",
+  "version": "0.6.0",
+  "description": "Mostra nos cards da DashSkins o lucro líquido de revender no CSFloat, com a fase certa e a liquidez. Só analisa: não compra nem vende.",
   "permissions": ["storage"],
   "host_permissions": ["https://csfloat.com/*", "https://economia.awesomeapi.com.br/*"],
   "background": {
@@ -14,6 +14,8 @@
       "matches": ["https://dashskins.gg/*", "https://*.dashskins.gg/*", "https://dashskins.com/*", "https://*.dashskins.com/*", "https://dashskins.com.br/*", "https://*.dashskins.com.br/*"],
       "js": [
         "content/constants.js",
+        "content/knives.js",
+        "content/identity.js",
         "content/calc.js",
         "content/parser.js",
         "content/naming.js",

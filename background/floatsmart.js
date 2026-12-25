@@ -33,7 +33,7 @@ const byPrice = (a, b) => a.priceCents - b.priceCents;
 
 function result(inR, capped, tolerance) {
   const s = [...inR].sort(byPrice);
-  return { found: true, listing: s[0], tolerance, count: s.length, capped, second: s[1] ? s[1].priceCents : null };
+  return { found: true, all: s, listing: s[0], tolerance, count: s.length, capped, second: s[1] ? s[1].priceCents : null };
 }
 
 export async function floatSmart({ float, maxTol, query }) {

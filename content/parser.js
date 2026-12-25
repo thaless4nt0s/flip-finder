@@ -160,7 +160,7 @@
   }
 
   function signature(d) {
-    return [d.name, d.group, d.item, d.exterior, d.price, d.currency, d.float, d.statTrak, d.souvenir].join('|');
+    return [d.mhn, d.lockDays, d.name, d.group, d.item, d.exterior, d.price, d.currency, d.float, d.statTrak, d.souvenir, d.phaseText, d.icon && d.icon.slice(-48), d.inspect && d.inspect.paintIndex].join('|');
   }
 
   // ===== DashSkins .com.br (preços em R$) =====
@@ -170,6 +170,8 @@
   const TITLE_RE = /^(★\s*)?(stat\s*trak™?\s+)?(souvenir\s+)?(.+?)\s+\|\s+(.+?)(?:\s*\(([^)]+)\))?$/i;
   const EXT_EN = { 'factory new': 'FN', 'minimal wear': 'MW', 'field-tested': 'FT', 'well-worn': 'WW', 'battle-scarred': 'BS' };
   const EXT_PT = { 'nova de fábrica': 'FN', 'pouco usada': 'MW', 'testada em campo': 'FT', 'bem desgastada': 'WW', 'veterana de guerra': 'BS' };
+  // Nome do Steam às vezes traz o marcador depois da arma: "Falchion Knife (★)" / "(★ StatTrak™)".
+  const STAR_TAG_RE = /\s*\(★([^)]*)\)/;
   const KNIFE_RE = /knife|karambit|bayonet|daggers|navaja|stiletto|bowie|huntsman|falchion|kukri|talon|ursus|skeleton|nomad|paracord|survival/i;
   const GLOVE_RE = /gloves|wraps/i;
   const STRUCK = '.line-through,s,del,strike,[style*="line-through"]';
@@ -187,7 +189,7 @@
     return null;
   }
 
-  function parseTitleBased(L) {
+  function parseTitleBased(L, exact) {
     const nodeOf = (i) => (L.nodes && L.nodes[i]) || null;
     const isExtra = (i) => { const e = nodeOf(i); return !!(e && e.closest('[class*="sticker"],[class*="charm"],[class*="keychain"]')); };
     const struck = (i) => { const e = nodeOf(i); return !!(e && e.closest(STRUCK)); };
@@ -198,16 +200,17 @@
     if (ti.length > 1) return fail('mais de um título "Arma | Skin" no mesmo elemento');
     const iT = ti[0];
     const m = L[iT].match(TITLE_RE);
-    const item = m[4].trim(), name = m[5].trim();
+    const tag = m[4].match(STAR_TAG_RE);
+    const item = m[4].replace(STAR_TAG_RE, '').trim(), name = m[5].trim();
 
     const ext = exteriorOf(L, m[6]);
-    if (!ext) return fail('desgaste (exterior) não encontrado');
-    if (ext.pt) return fail('site em português: troque o idioma para English (Idioma e moeda) — os nomes precisam estar em inglês');
+    if (!ext && !exact) return fail('desgaste (exterior) não encontrado');
+    if (ext && ext.pt && !exact) return fail('site em português: troque o idioma para English (Idioma e moeda) — os nomes precisam estar em inglês');
 
     const flagLeaves = L.filter((x) => !ATTACH_RE.test(x));
-    const statTrak = !!m[2] || flagLeaves.some((x) => ST_RE.test(x));
+    const statTrak = !!m[2] || !!(tag && /stat\s*trak/i.test(tag[1])) || flagLeaves.some((x) => ST_RE.test(x));
     const souvenir = !!m[3] || flagLeaves.some((x) => SV_RE.test(x));
-    const group = GLOVE_RE.test(item) ? 'Gloves' : (m[1] || KNIFE_RE.test(item)) ? 'Knives' : 'Weapon';
+    const group = GLOVE_RE.test(item) ? 'Gloves' : (m[1] || tag || KNIFE_RE.test(item)) ? 'Knives' : 'Weapon';
 
     // Preço atual = 1º valor monetário não riscado e fora de sticker/charm, depois do título.
     const money = [];
@@ -246,15 +249,65 @@
     return {
       ok: true,
       data: {
-        name, group, item, exterior: ext.code, price, float: fl, statTrak, souvenir, priceCheck,
+        name, group, item, exterior: ext ? ext.code : null, price, float: fl, statTrak, souvenir, priceCheck,
         currency: /^R\$/i.test(L[iPrice]) ? 'BRL' : 'USD'
       }
     };
   }
 
+  // Card real do .com.br (conferido em 25/12/2026). O bloco do card contém:
+  //   a[href*="/item/"]  -> categoria, trava de troca, nome traduzido, desgaste, fase ("P2"), preço, desconto e float
+  //   a[href*="steamcommunity.com/market/listings/730/"] -> nome exato em INGLÊS + "Preço sugerido"
+  // Por isso funciona com o site em português ou em inglês.
+  const STEAM_LINK = 'a[href*="steamcommunity.com/market/listings/730/"]';
+  const PHASE_BADGE = { p1: 'phase 1', p2: 'phase 2', p3: 'phase 3', p4: 'phase 4', ruby: 'ruby', rubi: 'ruby', sapphire: 'sapphire', safira: 'sapphire',
+    emerald: 'emerald', esmeralda: 'emerald', 'black pearl': 'black pearl', bp: 'black pearl', 'pérola negra': 'black pearl' };
+
+  function parseSteamCard(link) {
+    let el = link.parentElement;
+    for (let k = 0; el && k < 4 && !el.querySelector('a[href*="/item/"]'); k++) el = el.parentElement;
+    if (!el || !el.querySelector('a[href*="/item/"]')) return { el: link, result: fail('link do item não encontrado') };
+    if (el.querySelectorAll(STEAM_LINK).length > 1) return { el, result: fail('mais de um card no mesmo elemento') };
+    let mhn = link.getAttribute('href').split('/listings/730/')[1].split(/[?#]/)[0];
+    try { mhn = decodeURIComponent(mhn); } catch { /* já veio sem codificação */ }
+    mhn = mhn.trim();
+
+    const L = leafTexts(el), node = (i) => L.nodes[i];
+    const iPrice = L.findIndex((x, i) => MONEY_RE.test(x) && node(i).closest('a[href*="/item/"]') && !node(i).closest(STRUCK) &&
+      !node(i).closest('[class*="sticker"],[class*="charm"],[class*="keychain"]'));
+    if (iPrice < 0) return { el, result: fail('preço atual não encontrado') };
+    const price = parseMoney(L[iPrice]);
+    if (!(price > 0)) return { el, result: fail('preço atual inválido') };
+
+    // Checagem (não entra na conta): preço ≈ preço sugerido × (1 − desconto).
+    let priceCheck = 'unverified';
+    const off = L.map((x) => x.match(/^-?\s*(\d+(?:[.,]\d+)?)\s*%\s*OFF$/i)).find(Boolean);
+    const ref = link.textContent.match(/(?:US|R)?\s*\$\s*\d[\d.,]*/i);
+    if (off && ref) {
+      const exp = parseMoney(ref[0]) * (1 - Number(off[1].replace(',', '.')) / 100);
+      priceCheck = exp > 0 && Math.abs(price - exp) / exp <= 0.06 ? 'ok' : 'suspect';
+    }
+    const flText = L.find((x) => FLOAT_RE.test(x));
+    const phase = L.map((x) => PHASE_BADGE[x.toLowerCase()]).find(Boolean) || null;
+    const lock = L.map((x) => (/libera|unlock|releas|available in|tradable in/i.test(x) ? x.match(/(\d+)\s*(d|h)/i) : null)).find(Boolean);
+    const id = FF.identity.fromElement(el);
+    const data = { mhn, name: mhn, group: '', item: '', exterior: null, price, float: flText ? Number(flText) : NaN, statTrak: /StatTrak/.test(mhn),
+      souvenir: /^Souvenir /.test(mhn), priceCheck, currency: /^R\$/i.test(L[iPrice]) ? 'BRL' : 'USD', phaseText: phase, inspect: id.inspect, icon: id.icon,
+      lockDays: lock ? (/h/i.test(lock[2]) ? 1 : Number(lock[1])) : 0 };
+    if (id.inspect && id.inspect.float !== null) data.float = id.inspect.float;
+    return { el, anchor: node(iPrice), result: { ok: true, data } };
+  }
+
   function discoverBR(root) {
     const cards = [], seen = new Set(), reasons = {};
     FF.parser.lastReasons = reasons;
+    for (const link of root.querySelectorAll(STEAM_LINK)) {
+      const c = parseSteamCard(link);
+      if (c.result.ok) { if (!seen.has(c.el)) { seen.add(c.el); cards.push(c); } }
+      else reasons[c.result.reason] = (reasons[c.result.reason] || 0) + 1;
+    }
+    if (cards.length) return cards;
+    // Se o site mudar: heurística antiga, pelo texto do card (precisa do site em inglês).
     const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
     let n;
     while ((n = walker.nextNode())) {
@@ -265,8 +318,19 @@
       if (cards.some((c) => c.el.contains(p))) continue;
       let el = p;
       for (let depth = 0; el && depth < 10; depth++, el = el.parentElement) {
-        const r = parseElement(el);
-        if (r.ok) { if (!seen.has(el)) { seen.add(el); cards.push({ el, result: r }); } break; }
+        let r = parseElement(el);
+        if (r.ok) {
+          // O menor bloco com título+preço pode deixar de fora a imagem, o float e o botão de inspecionar:
+          // sobe enquanto o pai ainda contiver um único card (e tiver largura de card).
+          for (let up = el.parentElement, k = 0; up && up !== document.body && k < 6; up = up.parentElement, k++) {
+            if (up.getBoundingClientRect().width > 640) break;
+            const ru = parseElement(up);
+            if (!ru.ok || ru.data.name !== r.data.name || ru.data.price !== r.data.price) break;
+            el = up; r = ru;
+          }
+          if (!seen.has(el)) { seen.add(el); cards.push({ el, result: r }); }
+          break;
+        }
         if (!/mais de um/.test(r.reason)) reasons[r.reason] = (reasons[r.reason] || 0) + 1;
         if (el === document.body) break;
       }
@@ -298,9 +362,16 @@
 
   function parseElement(el) {
     const L = leafTexts(el);
+    const id = FF.identity.fromElement(el);
     let r = parseLeaves(L);
-    if (!r.ok && FF.site === 'br') r = parseTitleBased(L);
-    if (r.ok) enrich(el, r.data);
+    if (!r.ok && FF.site === 'br') r = parseTitleBased(L, !!(id.inspect && FF.KNIVES[id.inspect.defIndex]));
+    if (r.ok) {
+      enrich(el, r.data);
+      r.data.inspect = id.inspect; r.data.icon = id.icon;
+      if (id.inspect && id.inspect.float !== null) r.data.float = id.inspect.float; // float exato
+      const ph = L.find((x) => x.length <= 24 && FF.identity.PHASE_RE.test(x));
+      r.data.phaseText = ph ? FF.identity.splitPhase('doppler ' + ph).phase : null;
+    }
     return r;
   }
 

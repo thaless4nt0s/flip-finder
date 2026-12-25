@@ -44,11 +44,12 @@
     if (!active) return;
     const found = collectCards();
     reportReadFailure(found.length);
-    for (const { el, result } of found) {
+    for (const { el, result, anchor } of found) {
       if (!result.ok) { FF.scheduler.upsert(el, { sig: 'bad|' + result.reason, reason: result.reason }); continue; }
       const d = result.data;
+      if (FF.settings.onlyKnives && !FF.naming.isKnife(d)) { FF.scheduler.drop(el); continue; }
       FF.log('card', d);
-      FF.scheduler.upsert(el, { sig: FF.parser.signature(d), data: d, naming: FF.naming.build(d) });
+      FF.scheduler.upsert(el, { sig: FF.parser.signature(d), data: d, naming: FF.naming.build(d), anchor });
     }
     FF.scheduler.sweep();
   }
@@ -75,9 +76,25 @@
     const prev = FF.settings;
     FF.settings = { ...FF.DEFAULTS, ...(changes.ffSettings.newValue || {}) };
     if (FF.settings.enabled !== prev.enabled) { FF.settings.enabled ? start() : stop(); return; }
-    if (FF.settings.customCardSelector !== prev.customCardSelector) { FF.scheduler.stopAll(); scan(); return; }
+    if (['fxMode', 'fxManual', 'useSales', 'maxTolerance'].some((k) => FF.settings[k] !== prev[k])) { FF.clearFx(); FF.scheduler.stopAll(); scan(); return; } // refaz pelo cache
+    if (FF.settings.customCardSelector !== prev.customCardSelector || FF.settings.onlyKnives !== prev.onlyKnives) { FF.scheduler.stopAll(); scan(); return; }
     if (FF.settings.keyUpdatedAt !== prev.keyUpdatedAt) FF.scheduler.unblock();
     FF.scheduler.refreshAll();
+  });
+
+  // Diagnóstico pedido pelo usuário no popup: o que foi lido + HTML de UM card, para ajustar a leitura.
+  // Só card de item (link /item/ ou bloco lido como card): nada do cabeçalho da conta, como nome ou saldo.
+  function diagnose() {
+    const found = collectCards();
+    const el = found[0]?.el || document.querySelector('[class*="itemCard_"]') || document.querySelector('main a[href*="/item/"]');
+    let html = '(nenhum card encontrado)';
+    if (el) { const c = el.cloneNode(true); c.querySelectorAll('[data-ff-host]').forEach((n) => n.remove()); html = c.outerHTML.slice(0, 20000); }
+    const cards = found.slice(0, 5).map(({ result }) => (result.ok ? { ...result.data, icon: !!result.data.icon, naming: FF.naming.build(result.data) } : result.reason));
+    return JSON.stringify({ versao: FF.VERSION, pagina: location.host + location.pathname, idioma: document.documentElement.lang,
+      cardsLidos: found.length, motivos: FF.parser.lastReasons || {}, cards }, null, 1) + '\n\nHTML do 1º card:\n' + html;
+  }
+  chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
+    if (sender.id === chrome.runtime.id && msg?.type === 'FF_DIAG') sendResponse(diagnose());
   });
 
   (async function boot() {

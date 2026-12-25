@@ -1,6 +1,6 @@
 // Câmbio R$ por US$ para a DashSkins .com.br (o CSFloat cobra em dólar).
 // Automático: AwesomeAPI (https://economia.awesomeapi.com.br/json/last/USD-BRL, campo USDBRL.bid), com cache de 1 h.
-// Se falhar, usa o último valor automático e, sem ele, o valor manual. O "ágio" cobre spread/IOF/taxas ao carregar dólar.
+// Se falhar, usa o último valor automático e, sem ele, o valor manual. Spread e IOF entram no cálculo do lucro (content/calc.js).
 import { getSettings } from './settings.js';
 
 const FX_URL = 'https://economia.awesomeapi.com.br/json/last/USD-BRL';
@@ -31,5 +31,5 @@ export async function getFx() {
     }
   }
   if (!base) { base = s.fxManual; source = s.fxMode === 'auto' ? 'manual (automático indisponível)' : 'manual'; at = null; }
-  return { rate: base * (1 + s.fxMarkupPct / 100), base, markupPct: s.fxMarkupPct, source, at };
+  return { rate: base, source, at };
 }

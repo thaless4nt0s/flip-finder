@@ -36,15 +36,10 @@
 
   function viewState(en) {
     const s = en.state;
-    const hide = FF.settings.onlyPositive && ((s.status === 'found' && !(s.roi > 0)) || s.status === 'none');
-    return {
-      ...s, hidden: hide, visible: en.visible,
-      dashPrice: !en.data ? NaN : en.dashUsd != null ? en.dashUsd : en.data.currency === 'BRL' ? NaN : en.data.price,
-      dashBrl: en.data && en.data.currency === 'BRL' ? en.data.price : null, fx: en.fx || null,
-      float: en.data ? en.data.float : NaN,
-      priceSuspect: !!(en.data && en.data.priceCheck === 'suspect'), pattern: !!en.pattern,
-      maxTol: FF.settings.maxTolerance
-    };
+    const hide = FF.settings.onlyPositive && ((s.status === 'found' && s.verdict.tone !== 'pos' && s.verdict.tone !== 'warn') || s.status === 'none');
+    const d = en.data;
+    return { ...s, hidden: hide, visible: en.visible, price: d ? d.price : NaN, currency: d ? d.currency : 'USD', fx: en.fx || null,
+      float: d ? d.float : NaN, naming: en.naming, lockDays: d ? d.lockDays : undefined, seed: d && d.inspect ? d.inspect.paintSeed : null, maxTol: FF.settings.maxTolerance };
   }
   function render(en) { en.panel.render(viewState(en)); }
   function setState(en, patch) { en.state = { ...en.state, ...patch }; render(en); }
@@ -81,22 +76,19 @@
     setState(en, { status: 'loading' });
     const force = en.force === true; en.force = false;
     let res;
-    // Site em R$: converte o preço para US$ (o CSFloat cobra em dólar) ANTES de gastar cota.
-    en.dashUsd = null; en.fx = null;
+    // Site em R$: busca o câmbio ANTES de gastar cota do CSFloat.
+    en.fx = { rate: 1, source: 'preço em US$' };
     if (en.data.currency === 'BRL') {
-      const fx = await FF.getFx();
-      if (fx && fx.rate > 0) { en.fx = fx; en.dashUsd = en.data.price / fx.rate; }
-      else res = { status: 'error', message: 'Câmbio indisponível. Defina um valor manual nas configurações.' };
+      en.fx = await FF.getFx();
+      if (!en.fx) res = { status: 'error', message: 'Câmbio indisponível. Defina um valor manual nas configurações.' };
     }
     if (!res) {
-      const float = Number.isFinite(en.data.float) ? en.data.float : null; // null = card sem float
-      const key = `${en.mhn}|${en.category}|${float}${force ? '|force' : ''}`;
+      const n = en.naming, float = Number.isFinite(en.data.float) ? en.data.float : null; // null = card sem float
+      const payload = { mhn: n.mhn, category: n.category, float: n.vanilla ? null : float, vanilla: n.vanilla,
+        paintIndex: n.paintIndex, needsPhase: n.needsPhase, icon: en.data.icon || null, force };
+      const key = JSON.stringify(payload);
       let p = inflight.get(key);
-      if (!p) {
-        p = FF.sendLookup({ mhn: en.mhn, category: en.category, float, force })
-          .finally(() => inflight.delete(key));
-        inflight.set(key, p);
-      }
+      if (!p) { p = FF.sendLookup(payload).finally(() => inflight.delete(key)); inflight.set(key, p); }
       try { res = await p; } catch { res = { status: 'error', message: 'Falha na consulta' }; }
     }
     running--; en.running = false;
@@ -104,20 +96,20 @@
     pump();
   }
 
+  // Lucro e veredito são refeitos aqui (sem gastar cota) quando as taxas ou os mínimos mudam.
+  function showMarket(en) {
+    const m = en.market, s = FF.settings;
+    const money = FF.calc.compute(en.data.price, m.targetCents, en.fx.rate, s);
+    const verdict = FF.calc.verdict(m, money, s, { priceSuspect: en.data.priceCheck === 'suspect', seedCritical: en.naming.seedCritical,
+      noFloat: !en.naming.vanilla && !Number.isFinite(en.data.float) });
+    setState(en, { status: 'found', m, money, verdict, at: m.at, phase: en.naming.phase || (m.paintIndex ? FF.identity.phaseName(m.paintIndex) : null) });
+  }
+
   function apply(en, res) {
-    FF.log('resultado', en.mhn, res);
+    FF.log('resultado', en.naming.mhn, res);
     switch (res && res.status) {
-      case 'ok': {
-        const csfPrice = res.csfPriceCents / 100;
-        const { diff, roi } = FF.calc.compute(en.dashUsd != null ? en.dashUsd : en.data.price, csfPrice);
-        // ROI muito fora do normal quase sempre indica item/pattern diferente ou leitura errada: sinaliza.
-        const outlier = roi !== null && (roi >= 100 || roi <= -50);
-        setState(en, {
-          status: 'found', csfPrice, diff, roi, tolerance: res.tolerance, csfFloat: res.csfFloat, outlier, at: res.at, noFloat: !!res.noFloat,
-          count: res.count, capped: res.capped, secondPrice: res.secondPriceCents ? res.secondPriceCents / 100 : null
-        });
-        break;
-      }
+      case 'ok': en.market = res; showMarket(en); break;
+      case 'phase_unknown': setState(en, { status: 'phase_unknown', at: res.at }); break;
       case 'none': setState(en, { status: 'none', tolerance: res.tolerance, at: res.at }); break;
       case 'rate_limited':
         pausedUntil = Math.max(pausedUntil, res.retryAt || Date.now() + 30000);
@@ -138,15 +130,16 @@
 
   // "Atualizar agora": consulta de novo ignorando o cache (gasta cota; use para conferir um item antes de agir).
   function refresh(en) {
-    if (en.running || !en.data || !en.mhn) return;
+    if (en.running || !en.data || !en.naming) return;
     en.force = true; en.visibleSince = en.visible ? Date.now() - DWELL_MS : 0;
     setState(en, { status: 'pending' });
     pump();
   }
 
   function createEntry(el) {
-    const en = { el, visible: false, running: false, token: 0, sig: null, data: null, mhn: null, category: 1, state: { status: 'pending' } };
+    const en = { el, visible: false, running: false, token: 0, sig: null, data: null, naming: null, market: null, state: { status: 'pending' } };
     en.panel = FF.ui.createPanel({ onRetry: () => retry(en), onRefresh: () => refresh(en), card: el });
+    if (getComputedStyle(el).position === 'static') el.style.position = 'relative'; // o selo é posicionado dentro do card
     el.appendChild(en.panel.host);
     ensureObserver();
     io.observe(el);
@@ -162,10 +155,9 @@
       if (!en.panel.host.isConnected) el.appendChild(en.panel.host);
       return en;
     }
-    en.token++; en.sig = info.sig; en.data = info.data || null; en.dashUsd = null; en.fx = null;
-    en.mhn = info.naming && info.naming.ok ? info.naming.mhn : null;
-    en.category = info.naming && info.naming.ok ? info.naming.category : 1;
-    en.pattern = !!(info.naming && info.naming.ok && info.naming.patternSensitive);
+    en.panel.setAnchor(info.anchor || null);
+    en.token++; en.sig = info.sig; en.data = info.data || null; en.market = null; en.fx = null;
+    en.naming = info.naming && info.naming.ok ? info.naming : null;
     if (!info.data) setState(en, { status: 'bad', message: 'Card não identificado: ' + info.reason });
     else if (!info.naming.ok) setState(en, { status: 'bad', message: 'Item não suportado: ' + info.naming.reason });
     else setState(en, { status: blocked || 'pending' });
@@ -198,10 +190,16 @@
     pump();
   }
 
-  function refreshAll() { for (const en of entries) render(en); pump(); }
+  function refreshAll() {
+    for (const en of entries) {
+      if (en.state.status === 'found' && en.market && en.fx) showMarket(en); else render(en);
+    }
+    pump();
+  }
 
   // Câmbio (R$ por US$) vindo do service worker; guardado 5 min na página.
   let fxCache = null;
+  FF.clearFx = () => { fxCache = null; };
   FF.getFx = async function () {
     if (fxCache && Date.now() - fxCache.t < 300000) return fxCache.v;
     try {
@@ -220,5 +218,7 @@
     }
   };
 
-  FF.scheduler = { upsert, sweep, stopAll, unblock, refreshAll, pump, entryFor: (el) => byEl.get(el) };
+  function drop(el) { const en = byEl.get(el); if (en && entries.has(en)) { remove(en); byEl.delete(el); } }
+
+  FF.scheduler = { upsert, drop, sweep, stopAll, unblock, refreshAll, pump, entryFor: (el) => byEl.get(el) };
 })();

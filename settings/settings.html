@@ -6,7 +6,7 @@
 <link rel="stylesheet" href="settings.css">
 </head>
 <body>
-  <h1>CS2 Flip Finder <span class="ver">v0.4</span></h1>
+  <h1>CS2 Flip Finder <span class="ver">v0.6</span></h1>
 
   <label class="row check"><input type="checkbox" id="enabled"> <span>Scanner ativado</span></label>
 
@@ -47,10 +47,10 @@
       <div><label for="fxMode">Fonte</label>
         <select id="fxMode"><option value="auto">Automático (AwesomeAPI)</option><option value="manual">Manual</option></select></div>
       <div><label for="fxManual">Manual / reserva (R$)</label><input type="number" id="fxManual" min="1" max="30" step="0.01"></div>
-      <div><label for="fxMarkupPct">Ágio sobre o câmbio (%)</label><input type="number" id="fxMarkupPct" min="0" max="30" step="0.1"></div>
+      <div><label for="fxSpreadPct">Câmbio pior no saque (%)</label><input type="number" id="fxSpreadPct" min="0" step="0.1"></div>
     </div>
     <div id="fxState">—</div>
-    <small>O CSFloat cobra em dólar, então o preço em R$ é convertido. Use o ágio para refletir o custo real de carregar dólar (spread, IOF, taxas). Nomes dos itens devem estar em inglês (troque o idioma do site).</small>
+    <small>Se o câmbio do seu saque for pior que o comercial, informe a diferença em “Câmbio pior no saque”. Deixe o site em inglês (menu “Idioma e moeda”).</small>
   </section>
 
   <section>
@@ -59,13 +59,38 @@
     <small>Os valores vêm dos cabeçalhos que o CSFloat devolve. Clique em “Testar” para atualizar.</small>
   </section>
 
-  <label class="row check"><input type="checkbox" id="onlyPositive"> <span>Mostrar somente oportunidades com ROI positivo</span></label>
+  <section>
+    <label>Taxas (%)</label>
+    <div class="grid2 even">
+      <div><label for="saleFeePct">Venda no CSFloat</label><input type="number" id="saleFeePct" min="0" step="0.1"></div>
+      <div><label for="withdrawFeePct">Saque no CSFloat</label><input type="number" id="withdrawFeePct" min="0" step="0.1"></div>
+      <div><label for="conversionFeePct">Conversão no saque</label><input type="number" id="conversionFeePct" min="0" step="0.1"></div>
+      <div><label for="iofPct">IOF</label><input type="number" id="iofPct" min="0" step="0.1"></div>
+      <div><label for="buyFeePct">Compra na DashSkins</label><input type="number" id="buyFeePct" min="0" step="0.1"></div>
+    </div>
+    <small>O saque cai para 2 / 1,5 / 1 / 0,5% depois de US$ 2.500 / 10 mil / 50 mil / 100 mil vendidos. O IOF é uma suposição: confirme com seu banco.</small>
+  </section>
+
+  <section>
+    <label>Selo verde só com pelo menos</label>
+    <div class="grid2 even">
+      <div><label for="minProfit">Lucro (R$)</label><input type="number" id="minProfit" min="0" step="5"></div>
+      <div><label for="minRoiPct">ROI líquido (%)</label><input type="number" id="minRoiPct" min="0" step="0.5"></div>
+      <div><label for="minLiquidity">Liquidez (0–100)</label><input type="number" id="minLiquidity" min="0" step="5"></div>
+    </div>
+  </section>
+
+  <label class="row check"><input type="checkbox" id="onlyKnives"> <span>Analisar só facas (economiza cota)</span></label>
+  <label class="row check"><input type="checkbox" id="onlyPositive"> <span>Mostrar só cards com lucro</span></label>
+  <label class="row check"><input type="checkbox" id="useSales"> <span>Usar histórico de vendas do CSFloat (não documentado; sem ele a liquidez é parcial)</span></label>
 
   <details>
     <summary>Avançado</summary>
     <label for="customCardSelector">Seletor CSS dos cards (só se a detecção automática falhar)</label>
     <input type="text" id="customCardSelector" placeholder="ex.: .item-card" spellcheck="false">
     <label class="row check"><input type="checkbox" id="debug"> <span>Modo debug (logs no console da página)</span></label>
+    <button id="diag" class="ghost">Copiar diagnóstico da página</button>
+    <small>Copia o que a extensão leu e o HTML de um card da aba aberta. Confira o texto antes de enviar a alguém.</small>
   </details>
 
   <div id="msg" role="status"></div>

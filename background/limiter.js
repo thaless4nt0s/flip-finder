@@ -1,7 +1,7 @@
 // Controle de cota e ritmo das requisições ao CSFloat. A cota da API (e não a velocidade) é o gargalo,
 // então o limitador combina quatro proteções:
 //  1. Cota informada pelo próprio CSFloat (x-ratelimit-limit/remaining/reset): reserva de segurança —
-//     ao chegar nela, para até o reset. Abaixo de 50% da cota, espaça as requisições para durar até o reset.
+//     ao chegar nela, para até o reset. Abaixo de 20% da cota, espaça as requisições (até 4 s cada).
 //  2. Trava local por hora (configurável), útil se os cabeçalhos faltarem ou forem mal interpretados.
 //  3. Semáforo de concorrência + espaçamento mínimo entre requisições.
 //  4. HTTP 429: pausa até o reset/Retry-After ou, sem isso, backoff progressivo (30 s … 10 min).
@@ -10,11 +10,11 @@
 import { ApiError } from './csfloat-api.js';
 
 const GAP_MS = 300;
-const MAX_PACING_MS = 15_000;
+const PACE_BELOW = 0.2;      // só espaça quando resta menos de 20% da cota
+const MAX_PACING_MS = 4_000; // mais que isso, a página parece travada
 const BASE_BACKOFF_MS = 30_000;
 const MAX_BACKOFF_MS = 10 * 60_000;
 const HOUR = 3_600_000;
-const STATE_KEY = 'ffLimiter';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class Limiter {
@@ -22,17 +22,18 @@ class Limiter {
   waiters = [];
   nextStart = 0;
   loaded = null;
+  constructor(key) { this.key = key; }
   state = { pausedUntil: 0, level: 0, limit: null, remaining: null, resetAt: null, history: [] };
 
   #load() {
     return (this.loaded ??= (async () => {
       try {
-        const o = (await chrome.storage.local.get(STATE_KEY))[STATE_KEY];
+        const o = (await chrome.storage.local.get(this.key))[this.key];
         if (o) this.state = { ...this.state, ...o, history: Array.isArray(o.history) ? o.history : [] };
       } catch { /* ignore */ }
     })());
   }
-  #persist() { try { chrome.storage.local.set({ [STATE_KEY]: this.state }); } catch { /* ignore */ } }
+  #persist() { try { chrome.storage.local.set({ [this.key]: this.state }); } catch { /* ignore */ } }
 
   #reserve() { return this.state.limit ? Math.max(3, Math.ceil(this.state.limit * 0.05)) : 3; }
 
@@ -49,10 +50,10 @@ class Limiter {
     }
   }
 
-  // Abaixo de 50% da cota, distribui o que resta até o reset.
+  // Abaixo de 20% da cota, distribui o que resta até o reset.
   #pacing() {
     const { limit, remaining, resetAt } = this.state, now = Date.now();
-    if (!(limit && remaining !== null && resetAt && resetAt > now) || remaining > limit * 0.5) return 0;
+    if (!(limit && remaining !== null && resetAt && resetAt > now) || remaining > limit * PACE_BELOW) return 0;
     return Math.min(MAX_PACING_MS, (resetAt - now) / Math.max(1, remaining - this.#reserve()));
   }
 
@@ -115,4 +116,5 @@ class Limiter {
   get pausedUntil() { return this.state.pausedUntil; }
 }
 
-export const limiter = new Limiter();
+export const limiter = new Limiter('ffLimiter');
+export const salesLimiter = new Limiter('ffLimiterSales'); // histórico de vendas: cota separada no CSFloat
